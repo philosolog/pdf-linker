@@ -235,7 +235,7 @@ def _remove_document_title(
 def extract_document_outline(pdf_path: str | Path) -> tuple[list[TocEntry], list[DestinationResult]]:
     entries: list[TocEntry] = []
     destinations: list[DestinationResult] = []
-    seen_keys: set[tuple[int, str]] = set()
+    last_seen: dict[tuple[int, str], int] = {}
     with fitz.open(str(pdf_path)) as document:
         body_size = _body_font_size(document)
         for page_index, page in enumerate(document):
@@ -253,16 +253,19 @@ def extract_document_outline(pdf_path: str | Path) -> tuple[list[TocEntry], list
             for row, (title, bbox, numbered, method) in headings:
                 raw_text = re.sub(r"\s+", " ", str(row["text"])).strip()
                 key = _heading_key(title, raw_text)
-                # A running header repeats an earlier heading or one in the body of its page.
+                # Skip only clear running headers: small margin rows that repeat a heading on this
+                # page or the last two (headers may alternate). When unsure, keep the bookmark.
+                repeated = key in body_keys or page_index - last_seen.get(key, page_index - 3) <= 2
+                last_seen[key] = page_index
                 if (
-                    not numbered
+                    repeated
+                    and not numbered
                     and not method
-                    and key in seen_keys | body_keys
+                    and float(row["size"]) <= body_size - 0.5
                     and _is_whole_row(key, raw_text)
                     and _in_margin(page, bbox)
                 ):
                     continue
-                seen_keys.add(key)
                 # Older TeX fonts encode an acute accent before its base letter.
                 title = unicodedata.normalize("NFC", re.sub(r"´([A-Za-z])", r"\1" + "\u0301", title))
                 numbering = numbered.group("numbering") if numbered else None

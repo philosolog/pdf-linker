@@ -323,7 +323,7 @@ def test_outline_margin_check_keeps_different_non_ascii_titles(tmp_path: Path):
     with fitz.open() as document:
         for y, title in [(100, "Appendix A: \u0416"), (40, "Appendix A: \u042f"), (40, "Appendix A: \u042f")]:
             page = document.new_page()
-            page.insert_htmlbox(fitz.Rect(70, y - 15, 500, y + 15), f"<b>{title}</b>")
+            page.insert_htmlbox(fitz.Rect(70, y - 15, 500, y + 15), f"<b>{title}</b>", css="* { font-size: 8px; }")
             page.insert_text((70, 300), "Made-up body text for this page. " * 2)
         document.save(input_pdf)
 
@@ -336,8 +336,8 @@ def test_outline_margin_check_keeps_run_in_section_opener(tmp_path: Path):
     with fitz.open() as document:
         for text in ("", "Smith, A made-up citation.", "3"):
             page = document.new_page()
-            page.insert_text((70, 40), "References.", fontname="hebo")
-            page.insert_text((140, 40), text)
+            page.insert_text((70, 40), "References.", fontname="hebo", fontsize=8)
+            page.insert_text((140, 40), text, fontsize=8)
             page.insert_text((70, 300), "Made-up body text for this page. " * 2)
         document.save(input_pdf)
 
@@ -358,3 +358,38 @@ def test_outline_margin_check_ignores_text_merged_into_heading(tmp_path: Path):
     entries, destinations = extract_document_outline(input_pdf)
     assert len(entries) == 1
     assert destinations[0].destination_y > 60
+
+
+def test_outline_keeps_wrapped_appendix_heading_in_margin(tmp_path: Path):
+    input_pdf = tmp_path / "wrapped-appendix.pdf"
+    with fitz.open() as document:
+        page = document.new_page()
+        page.insert_text((270, 40), "APPENDIX A", fontsize=8)
+        page.insert_text((70, 300), "Made-up body text for this page. " * 2)
+        page = document.new_page()
+        page.insert_text((70, 28), "Appendix A", fontsize=14)
+        page.insert_text((70, 50), "Experimental setup", fontsize=14)
+        page.insert_text((70, 300), "Made-up body text for this page. " * 2)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [(entry.title, entry.toc_page_index) for entry in entries] == [
+        ("APPENDIX A", 0),
+        ("Appendix A Experimental setup", 1),
+    ]
+
+
+def test_outline_keeps_margin_headings_that_may_be_real(tmp_path: Path):
+    input_pdf = tmp_path / "unsure.pdf"
+    with fitz.open() as document:
+        for number in range(8):
+            page = document.new_page()
+            if number in (0, 5):
+                page.insert_text((270, 40), "REFERENCES", fontsize=8)
+            if number in (6, 7):
+                page.insert_text((70, 40), "References", fontname="hebo", fontsize=11)
+            page.insert_text((70, 300), "Made-up body text for this page. " * 2)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [entry.toc_page_index for entry in entries] == [0, 5, 6, 7]
