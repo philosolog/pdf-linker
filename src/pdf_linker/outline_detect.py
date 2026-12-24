@@ -21,6 +21,9 @@ SPECIAL_HEADING_RE = re.compile(
 METHOD_HEADING_RE = re.compile(r"^Method \d+\.\s+\S", re.IGNORECASE)
 APPENDIX_TITLE_RE = re.compile(r"^Appendix [A-Z0-9]+[.:]\s+\S", re.IGNORECASE)
 AXIS_SCALE_RE = re.compile(r"^\d+\s*[x×]\s*\d+$", re.IGNORECASE)
+PAGE_LABEL_RE = re.compile(
+    r"\d+|(?=[ivxlc])c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})|(?=[IVXLC])C{0,3}(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})"
+)
 FILE_TITLE_RE = re.compile(r"\.(?:dvi|pdf|ps)$", re.IGNORECASE)
 
 
@@ -156,9 +159,12 @@ def _heading_key(title: str) -> tuple[int, str]:
 
 
 def _is_alone(title: str, raw_text: str) -> bool:
-    """Whether the row holds only the heading, optionally followed by a page number."""
-    words = re.escape(_heading_words(title))
-    return bool(re.fullmatch(rf"{words}(?: (?:\d+|[ivxlc]+))?", _heading_words(raw_text)))
+    """Whether the row holds the whole heading and nothing else but an optional page number."""
+    words = _heading_words(title)
+    start, _, label = raw_text.rpartition(" ")
+    return _heading_words(raw_text) == words or (
+        _heading_words(start) == words and bool(PAGE_LABEL_RE.fullmatch(label))
+    )
 
 
 def _displayed(page: fitz.Page, row: dict[str, object]) -> fitz.Rect:
@@ -168,28 +174,53 @@ def _displayed(page: fitz.Page, row: dict[str, object]) -> fitz.Rect:
     return box * fitz.Matrix(1 / page.rect.width, 1 / page.rect.height)
 
 
-def _text_area(document: fitz.Document, page_lines: list[list[dict[str, object]]]) -> tuple[float, float]:
-    """Return the outermost top and bottom of paragraphs, limited to the outer 8% of the page.
+def _paragraph_lines(page: fitz.Page, lines: list[dict[str, object]]) -> list[fitz.Rect]:
+    """Return the first and last lines of each run of three wide, evenly spaced lines of one size."""
+    boxes = [(_displayed(page, line), float(line["size"])) for line in lines]
+    wide = sorted(((box, size) for box, size in boxes if box.width >= 0.3), key=lambda item: item[0].y1)
 
-    A paragraph is three or more wide, evenly spaced lines of one size. Without any, nothing
-    shows where the margins are, so the whole page counts as text.
+    def line_below(index: int) -> int | None:
+        box, size = wide[index]
+        for other in range(index + 1, len(wide)):
+            below, below_size = wide[other]
+            spacing = (below.y1 - box.y1) * page.rect.height
+            overlap = min(box.x1, below.x1) - max(box.x0, below.x0)
+            if spacing > 2.6 * size:
+                return None
+            if spacing >= 0.8 * size and abs(below_size - size) <= 0.6 and overlap >= 0.15:
+                return other
+        return None
+
+    found: list[fitz.Rect] = []
+    for index, (first, size) in enumerate(wide):
+        if (middle := line_below(index)) is None or (end := line_below(middle)) is None:
+            continue
+        second, last = wide[middle][0], wide[end][0]
+        if abs((last.y1 - second.y1) - (second.y1 - first.y1)) * page.rect.height <= 0.15 * size:
+            found += [first, last]
+    return found
+
+
+def _text_area(document: fitz.Document, page_lines: list[list[dict[str, object]]]) -> tuple[float, float]:
+    """Return where paragraphs start and end, as fractions of the displayed page height.
+
+    The outermost 5% of pages are ignored, so an odd page cannot set the margins of a long
+    document. Without paragraphs nothing shows the margins, so the whole page counts as text.
     """
-    top, bottom = 1.0, 0.0
-    for page, raw_lines in zip(document, page_lines, strict=True):
-        boxes = [(_displayed(page, line), float(line["size"])) for line in raw_lines]
-        # Sorting by left edge first keeps the columns of a page apart.
-        wide = sorted((round(box.x0, 2), box.y1, box.y0, size) for box, size in boxes if box.width >= 0.3)
-        lines = [(y1, y0, size) for _, y1, y0, size in wide]
-        for first, second, third in zip(lines, lines[1:], lines[2:]):
-            size = first[2] / page.rect.height
-            spacing = second[0] - first[0]
-            if (
-                max(abs(line[2] - first[2]) for line in (second, third)) <= 0.6
-                and 0.8 * size <= spacing <= 2.6 * size
-                and abs(third[0] - second[0] - spacing) <= 0.15 * size
-            ):
-                top, bottom = min(top, first[1]), max(bottom, third[0])
-    return (min(0.08, top), max(0.92, bottom)) if bottom else (0.0, 1.0)
+    found = [_paragraph_lines(page, lines) for page, lines in zip(document, page_lines, strict=True)]
+    tops = sorted(min(box.y0 for box in boxes) for boxes in found if boxes)
+    bottoms = sorted((max(box.y1 for box in boxes) for boxes in found if boxes), reverse=True)
+    if not tops:
+        return 0.0, 1.0
+    odd_pages = len(tops) // 20
+    return tops[odd_pages], bottoms[odd_pages]
+
+
+def _outside_text(box: fitz.Rect, text_top: float, text_bottom: float) -> bool:
+    """Whether a row lies wholly in the outer 8% of the page and beyond where paragraphs go."""
+    # Boxes of tightly set lines overlap a little, so compare the middle of the row with the text.
+    middle = (box.y0 + box.y1) / 2
+    return (box.y1 <= 0.08 and middle < text_top) or (box.y0 >= 0.92 and middle > text_bottom)
 
 
 def _detect_heading(
@@ -286,21 +317,21 @@ def extract_document_outline(pdf_path: str | Path) -> tuple[list[TocEntry], list
             headings = []
             for index, row in enumerate(rows):
                 if heading := _detect_heading(rows, index, body_size):
-                    box = _displayed(page, row)
-                    middle = (box.y0 + box.y1) / 2
-                    headings.append((row, not text_top <= middle <= text_bottom, heading))
+                    outside = _outside_text(_displayed(page, row), text_top, text_bottom)
+                    headings.append((row, outside, heading))
+            # Look at headings in the text first, because a running header comes before them.
             for row, outside, (_, own_text, _, _, _) in headings:
                 if not outside:
                     key = _heading_key(own_text)
-                    seen_sizes[key] = max(seen_sizes.get(key, 0.0), float(row["size"]))
+                    seen_sizes[key] = max(seen_sizes.get(key, 0.0), round(float(row["size"]), 1))
             for row, outside, (title, own_text, bbox, numbered, method) in headings:
                 raw_text = re.sub(r"\s+", " ", str(row["text"])).strip()
-                if outside and not numbered and not method and _is_alone(own_text, raw_text):
-                    # A running header repeats a heading that is at least as large.
-                    key = _heading_key(own_text)
-                    if float(row["size"]) <= seen_sizes.get(key, 0.0) + 0.5:
-                        continue
-                    seen_sizes[key] = float(row["size"])
+                key, size = _heading_key(own_text), round(float(row["size"]), 1)
+                # A running header repeats a heading that is at least as large.
+                repeated = size <= seen_sizes.get(key, 0.0)
+                if outside and repeated and not numbered and not method and _is_alone(title, raw_text):
+                    continue
+                seen_sizes[key] = max(seen_sizes.get(key, 0.0), size)
                 numbering = numbered.group("numbering") if numbered else None
                 entry_id = f"outline-{len(entries) + 1:04d}"
                 entries.append(

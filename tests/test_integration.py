@@ -507,3 +507,121 @@ def test_outline_margin_header_does_not_flatten_next_heading(tmp_path: Path):
     write_links_and_bookmarks(input_pdf, output_pdf, entries, destinations, add_page_links=False)
     with fitz.open(output_pdf) as linked:
         assert linked.get_toc() == [[1, "Appendix A", 1], [2, "A.1 Setup", 1], [3, "A.1.1 Details", 2]]
+
+
+def test_outline_finds_text_area_from_indented_paragraphs(tmp_path: Path):
+    input_pdf = tmp_path / "indented.pdf"
+    with fitz.open() as document:
+        for _ in range(3):
+            page = document.new_page()
+            page.insert_text((270, 40), "REFERENCES", fontsize=8)
+            for y in (100, 160, 220):
+                for line, x in enumerate((90, 70, 70)):
+                    page.insert_text((x, y + 13 * line), "Made-up body text for this page. " * 2)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [entry.toc_page_index for entry in entries] == [0]
+
+
+def test_outline_text_area_ignores_rare_pages_in_long_documents(tmp_path: Path):
+    input_pdf = tmp_path / "outlier.pdf"
+    with fitz.open() as document:
+        for number in range(40):
+            page = document.new_page()
+            if number == 20:
+                _insert_lines(page, 35)
+            else:
+                page.insert_text((270, 45), "REFERENCES", fontsize=8)
+                _insert_lines(page, 126)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [entry.toc_page_index for entry in entries] == [0]
+
+
+def test_outline_text_area_trusts_single_page_in_short_documents(tmp_path: Path):
+    input_pdf = tmp_path / "short.pdf"
+    with fitz.open() as document:
+        for number in range(4):
+            page = document.new_page()
+            if number:
+                page.insert_text((70, 50), "REFERENCES", fontsize=8)
+            _insert_lines(page, 75 if number else 50)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [entry.toc_page_index for entry in entries] == [1, 2, 3]
+
+
+def test_outline_keeps_headings_that_cross_the_margin_edge(tmp_path: Path):
+    input_pdf = tmp_path / "edge.pdf"
+    with fitz.open() as document:
+        for _ in range(3):
+            page = document.new_page(width=595, height=842)
+            page.insert_text((70, 65.5), "REFERENCES", fontsize=8)
+            _insert_lines(page, 100)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [entry.toc_page_index for entry in entries] == [0, 1, 2]
+
+
+def test_outline_skips_header_after_numbered_margin_heading(tmp_path: Path):
+    input_pdf = tmp_path / "numbered.pdf"
+    with fitz.open() as document:
+        for number in range(3):
+            page = document.new_page()
+            if number:
+                page.insert_text((270, 40), "REFERENCES", fontsize=8)
+            else:
+                page.insert_text((70, 40), "1 References", fontsize=14)
+            _insert_lines(page, 100)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [(entry.title, entry.toc_page_index) for entry in entries] == [("1 References", 0)]
+
+
+def test_outline_keeps_slightly_larger_margin_heading(tmp_path: Path):
+    input_pdf = tmp_path / "larger.pdf"
+    with fitz.open() as document:
+        for size in (10.75, 11):
+            page = document.new_page()
+            page.insert_text((70, 40), "REFERENCES", fontsize=size)
+            _insert_lines(page, 100)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [entry.toc_page_index for entry in entries] == [0, 1]
+
+
+def test_outline_keeps_two_line_heading_of_same_size_as_header(tmp_path: Path):
+    input_pdf = tmp_path / "two-line.pdf"
+    with fitz.open() as document:
+        page = document.new_page()
+        page.insert_text((70, 28), "APPENDIX A", fontsize=14)
+        _insert_lines(page, 100)
+        page = document.new_page()
+        page.insert_text((70, 28), "Appendix A", fontsize=14)
+        page.insert_text((70, 50), "Experimental setup", fontsize=14)
+        _insert_lines(page, 100)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [entry.title for entry in entries] == ["APPENDIX A", "Appendix A Experimental setup"]
+
+
+@pytest.mark.parametrize(("label", "pages"), [("Civil", [0, 1]), ("Li", [0, 1]), ("xiv", [0]), ("XIV", [0])])
+def test_outline_only_accepts_page_labels_after_margin_header(tmp_path: Path, label: str, pages: list[int]):
+    input_pdf = tmp_path / "labels.pdf"
+    with fitz.open() as document:
+        for text in ("", label):
+            page = document.new_page()
+            page.insert_text((70, 40), "References.", fontname="hebo")
+            page.insert_text((140, 40), text)
+            _insert_lines(page, 100)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [entry.toc_page_index for entry in entries] == pages
