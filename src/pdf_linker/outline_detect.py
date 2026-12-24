@@ -22,7 +22,9 @@ METHOD_HEADING_RE = re.compile(r"^Method \d+\.\s+\S", re.IGNORECASE)
 APPENDIX_TITLE_RE = re.compile(r"^Appendix [A-Z0-9]+[.:]\s+\S", re.IGNORECASE)
 AXIS_SCALE_RE = re.compile(r"^\d+\s*[x×]\s*\d+$", re.IGNORECASE)
 PAGE_LABEL_RE = re.compile(
-    r"\d+|(?=[ivxlc])c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})|(?=[IVXLC])C{0,3}(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})"
+    r"\s[\W_]*(?:\d+"
+    r"|(?=[ivxlc])c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})"
+    r"|(?=[IVXLC])C{0,3}(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))[\W_]*$"
 )
 FILE_TITLE_RE = re.compile(r"\.(?:dvi|pdf|ps)$", re.IGNORECASE)
 
@@ -160,10 +162,9 @@ def _heading_key(title: str) -> tuple[int, str]:
 
 def _is_alone(title: str, raw_text: str) -> bool:
     """Whether the row holds the whole heading and nothing else but an optional page number."""
-    words = _heading_words(title)
-    start, _, label = raw_text.rpartition(" ")
-    return _heading_words(raw_text) == words or (
-        _heading_words(start) == words and bool(PAGE_LABEL_RE.fullmatch(label))
+    return _heading_words(title) in (
+        _heading_words(raw_text),
+        _heading_words(PAGE_LABEL_RE.sub("", raw_text)),
     )
 
 
@@ -204,16 +205,17 @@ def _paragraph_lines(page: fitz.Page, lines: list[dict[str, object]]) -> list[fi
 def _text_area(document: fitz.Document, page_lines: list[list[dict[str, object]]]) -> tuple[float, float]:
     """Return where paragraphs start and end, as fractions of the displayed page height.
 
-    The outermost 5% of pages are ignored, so an odd page cannot set the margins of a long
-    document. Without paragraphs nothing shows the margins, so the whole page counts as text.
+    The outermost paragraph on any page counts, because it may be the only sign that a heading
+    near the edge is real. Without paragraphs, the whole page counts as text.
     """
-    found = [_paragraph_lines(page, lines) for page, lines in zip(document, page_lines, strict=True)]
-    tops = sorted(min(box.y0 for box in boxes) for boxes in found if boxes)
-    bottoms = sorted((max(box.y1 for box in boxes) for boxes in found if boxes), reverse=True)
-    if not tops:
+    boxes = [
+        box
+        for page, lines in zip(document, page_lines, strict=True)
+        for box in _paragraph_lines(page, lines)
+    ]
+    if not boxes:
         return 0.0, 1.0
-    odd_pages = len(tops) // 20
-    return tops[odd_pages], bottoms[odd_pages]
+    return min(box.y0 for box in boxes), max(box.y1 for box in boxes)
 
 
 def _outside_text(box: fitz.Rect, text_top: float, text_bottom: float) -> bool:

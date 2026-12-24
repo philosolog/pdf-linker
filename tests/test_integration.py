@@ -524,20 +524,18 @@ def test_outline_finds_text_area_from_indented_paragraphs(tmp_path: Path):
     assert [entry.toc_page_index for entry in entries] == [0]
 
 
-def test_outline_text_area_ignores_rare_pages_in_long_documents(tmp_path: Path):
-    input_pdf = tmp_path / "outlier.pdf"
+def test_outline_text_area_trusts_single_page_in_long_documents(tmp_path: Path):
+    input_pdf = tmp_path / "long.pdf"
     with fitz.open() as document:
-        for number in range(40):
-            page = document.new_page()
-            if number == 20:
-                _insert_lines(page, 35)
-            else:
-                page.insert_text((270, 45), "REFERENCES", fontsize=8)
-                _insert_lines(page, 126)
+        for number in range(20):
+            page = document.new_page(width=595, height=842)
+            if number in (5, 15):
+                page.insert_text((70, 58), "REFERENCES", fontsize=8)
+            _insert_lines(page, 58 if number == 0 else 90)
         document.save(input_pdf)
 
     entries, _ = extract_document_outline(input_pdf)
-    assert [entry.toc_page_index for entry in entries] == [0]
+    assert [entry.toc_page_index for entry in entries] == [5, 15]
 
 
 def test_outline_text_area_trusts_single_page_in_short_documents(tmp_path: Path):
@@ -612,7 +610,13 @@ def test_outline_keeps_two_line_heading_of_same_size_as_header(tmp_path: Path):
     assert [entry.title for entry in entries] == ["APPENDIX A", "Appendix A Experimental setup"]
 
 
-@pytest.mark.parametrize(("label", "pages"), [("Civil", [0, 1]), ("Li", [0, 1]), ("xiv", [0]), ("XIV", [0])])
+@pytest.mark.parametrize(
+    ("label", "pages"),
+    [
+        *[(text, [0, 1]) for text in ("Civil", "Li", "4 Smith", "(see 4)")],
+        *[(text, [0]) for text in ("xiv", "XIV", "(iv)", "4.", "- 4 -")],
+    ],
+)
 def test_outline_only_accepts_page_labels_after_margin_header(tmp_path: Path, label: str, pages: list[int]):
     input_pdf = tmp_path / "labels.pdf"
     with fitz.open() as document:
