@@ -462,6 +462,21 @@ def test_outline_skips_margin_headers_with_page_labels(tmp_path: Path, title: st
     assert [(entry.title, entry.toc_page_index) for entry in entries] == [(title.rstrip("."), 0)]
 
 
+def test_outline_skips_margin_headers_split_without_a_space(tmp_path: Path):
+    input_pdf = tmp_path / "split-spans.pdf"
+    with fitz.open() as document:
+        for _ in range(4):
+            page = document.new_page()
+            page.insert_text((70, 40), "APPENDIX", fontname="hebo", fontsize=11)
+            width = fitz.get_text_length("APPENDIX", fontname="hebo", fontsize=11)
+            page.insert_text((70 + width, 40), "IV", fontname="helv", fontsize=11)
+            _insert_lines(page, 75)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [(entry.title, entry.toc_page_index) for entry in entries] == [("APPENDIX IV", 0)]
+
+
 def test_outline_margin_check_matches_equivalent_accents(tmp_path: Path):
     input_pdf = tmp_path / "accents.pdf"
     # Extract X as a composed capital alpha with tonos, and Z as alpha plus a combining acute.

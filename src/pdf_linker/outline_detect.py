@@ -171,7 +171,11 @@ def _heading_key(title: str) -> tuple[int, str]:
 def _is_alone(title: str, row: dict[str, object]) -> bool:
     """Whether the row holds the whole heading and nothing else but an optional page number."""
     text = str(row["spaced_text"])
-    return _heading_words(title) in (_heading_words(text), _heading_words(PAGE_LABEL_RE.sub("", text)))
+    # Spans can meet without a literal space, so "APPENDIXIV" is still "Appendix IV".
+    wanted, whole, unlabelled = (
+        _heading_words(part).replace(" ", "") for part in (title, text, PAGE_LABEL_RE.sub("", text))
+    )
+    return wanted in (whole, unlabelled)
 
 
 def _displayed(page: fitz.Page, row: dict[str, object]) -> fitz.Rect:
