@@ -21,9 +21,8 @@ SPECIAL_HEADING_RE = re.compile(
 METHOD_HEADING_RE = re.compile(r"^Method \d+\.\s+\S", re.IGNORECASE)
 APPENDIX_TITLE_RE = re.compile(r"^Appendix [A-Z0-9]+[.:]\s+\S", re.IGNORECASE)
 AXIS_SCALE_RE = re.compile(r"^\d+\s*[x×]\s*\d+$", re.IGNORECASE)
-# Square brackets mark a citation such as "[4]", not a page number.
 PAGE_LABEL_RE = re.compile(
-    r"\s(?:[^\w\[]|_)*(?:\d+"
+    r"\s[\W_]*(?:\d+"
     r"|(?=[ivxlc])c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})"
     r"|(?=[IVXLC])C{0,3}(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))[\W_]*$"
 )
@@ -92,6 +91,7 @@ def _group_rows(lines: list[dict[str, object]]) -> list[dict[str, object]]:
                 row["single_font"] = False
             row["text"] = f"{row['text']} {fragment['text']}"
             old_bbox = row["bbox"]
+            row["widest_gap"] = max(float(row["widest_gap"]), float(bbox[0]) - float(old_bbox[2]))
             row["bbox"] = [
                 min(float(old_bbox[0]), float(bbox[0])),
                 min(float(old_bbox[1]), float(bbox[1])),
@@ -99,7 +99,7 @@ def _group_rows(lines: list[dict[str, object]]) -> list[dict[str, object]]:
                 max(float(old_bbox[3]), float(bbox[3])),
             ]
         else:
-            rows.append(fragment.copy())
+            rows.append({**fragment, "widest_gap": 0.0})
     return rows
 
 
@@ -161,12 +161,12 @@ def _heading_key(title: str) -> tuple[int, str]:
     return 1, _heading_words(title)
 
 
-def _is_alone(title: str, raw_text: str) -> bool:
+def _is_alone(title: str, raw_text: str, row: dict[str, object]) -> bool:
     """Whether the row holds the whole heading and nothing else but an optional page number."""
-    return _heading_words(title) in (
-        _heading_words(raw_text),
-        _heading_words(PAGE_LABEL_RE.sub("", raw_text)),
-    )
+    # A page number stands apart from the title, while a citation number directly follows it.
+    if float(row["widest_gap"]) > 2 * float(row["size"]):
+        raw_text = PAGE_LABEL_RE.sub("", raw_text)
+    return _heading_words(raw_text) == _heading_words(title)
 
 
 def _displayed(page: fitz.Page, row: dict[str, object]) -> fitz.Rect:
@@ -332,7 +332,7 @@ def extract_document_outline(pdf_path: str | Path) -> tuple[list[TocEntry], list
                 key, size = _heading_key(own_text), round(float(row["size"]), 1)
                 # A running header repeats a heading that is at least as large.
                 repeated = size <= seen_sizes.get(key, 0.0)
-                if outside and repeated and not numbered and not method and _is_alone(title, raw_text):
+                if outside and repeated and not numbered and not method and _is_alone(title, raw_text, row):
                     continue
                 seen_sizes[key] = max(seen_sizes.get(key, 0.0), size)
                 numbering = numbered.group("numbering") if numbered else None

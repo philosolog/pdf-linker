@@ -344,7 +344,7 @@ def test_outline_margin_check_keeps_run_in_section_opener(tmp_path: Path):
         for text in ("", "Smith, A made-up citation.", "3"):
             page = document.new_page()
             page.insert_text((70, 40), "References.", fontname="hebo", fontsize=8)
-            page.insert_text((140, 40), text, fontsize=8)
+            page.insert_text((500 if text == "3" else 140, 40), text, fontsize=8)
             _insert_lines(page, 300)
         document.save(input_pdf)
 
@@ -611,19 +611,23 @@ def test_outline_keeps_two_line_heading_of_same_size_as_header(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
-    ("label", "pages"),
+    ("x", "label", "pages"),
     [
-        *[(text, [0, 1]) for text in ("Civil", "Li", "4 Smith", "(see 4)", "[4]", "[iv]")],
-        *[(text, [0]) for text in ("xiv", "XIV", "(iv)", "4.", "- 4 -")],
+        *[(500, text, [0, 1]) for text in ("Civil", "Li", "4 Smith", "(see 4)")],
+        *[(500, text, [0]) for text in ("xiv", "XIV", "(iv)", "4.", "- 4 -", "[4]")],
+        # A number right after the title may be the first citation, with its text on the next line.
+        *[(140, text, [0, 1]) for text in ("[4]", "4.", "(iv)", "4")],
     ],
 )
-def test_outline_only_accepts_page_labels_after_margin_header(tmp_path: Path, label: str, pages: list[int]):
+def test_outline_only_accepts_separate_page_labels_after_margin_header(
+    tmp_path: Path, x: float, label: str, pages: list[int]
+):
     input_pdf = tmp_path / "labels.pdf"
     with fitz.open() as document:
         for text in ("", label):
             page = document.new_page()
             page.insert_text((70, 40), "References.", fontname="hebo")
-            page.insert_text((140, 40), text)
+            page.insert_text((x, 40), text)
             _insert_lines(page, 100)
         document.save(input_pdf)
 
