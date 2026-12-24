@@ -57,6 +57,9 @@ def _page_lines(page: fitz.Page) -> list[dict[str, object]]:
                 if not int(span.get("flags", 0)) & fitz.TEXT_FONT_BOLD:
                     break
                 bold_prefix.append(span.get("text", ""))
+            size = max(float(span.get("size", 0.0)) for span in spans)
+            # Padding with spaces also sets text apart; a space is about a quarter of the text size.
+            padding = re.findall(r"\s+", "".join(span.get("text", "") for span in line["spans"]).strip())
             first_font = spans[0]["font"]
             same_font = list(takewhile(lambda span: span["font"] == first_font, spans))
             fragments.append(
@@ -67,7 +70,8 @@ def _page_lines(page: fitz.Page) -> list[dict[str, object]]:
                     "single_font": len(same_font) == len(spans),
                     "text": " ".join(span.get("text", "").strip() for span in spans),
                     "bbox": [float(value) for value in line.get("bbox", spans[0].get("bbox"))],
-                    "size": max(float(span.get("size", 0.0)) for span in spans),
+                    "size": size,
+                    "widest_gap": max(map(len, padding), default=0) * size / 4,
                     "bold_prefix": " ".join("".join(bold_prefix).split()),
                 }
             )
@@ -91,7 +95,9 @@ def _group_rows(lines: list[dict[str, object]]) -> list[dict[str, object]]:
                 row["single_font"] = False
             row["text"] = f"{row['text']} {fragment['text']}"
             old_bbox = row["bbox"]
-            row["widest_gap"] = max(float(row["widest_gap"]), float(bbox[0]) - float(old_bbox[2]))
+            row["widest_gap"] = max(
+                float(row["widest_gap"]), float(fragment["widest_gap"]), float(bbox[0]) - float(old_bbox[2])
+            )
             row["bbox"] = [
                 min(float(old_bbox[0]), float(bbox[0])),
                 min(float(old_bbox[1]), float(bbox[1])),
@@ -99,7 +105,7 @@ def _group_rows(lines: list[dict[str, object]]) -> list[dict[str, object]]:
                 max(float(old_bbox[3]), float(bbox[3])),
             ]
         else:
-            rows.append({**fragment, "widest_gap": 0.0})
+            rows.append(fragment.copy())
     return rows
 
 
@@ -163,10 +169,12 @@ def _heading_key(title: str) -> tuple[int, str]:
 
 def _is_alone(title: str, raw_text: str, row: dict[str, object]) -> bool:
     """Whether the row holds the whole heading and nothing else but an optional page number."""
+    words = _heading_words(title)
+    if _heading_words(raw_text) == words:
+        return True
     # A page number stands apart from the title, while a citation number directly follows it.
-    if float(row["widest_gap"]) > 2 * float(row["size"]):
-        raw_text = PAGE_LABEL_RE.sub("", raw_text)
-    return _heading_words(raw_text) == _heading_words(title)
+    set_apart = float(row["widest_gap"]) > 2 * float(row["size"])
+    return set_apart and _heading_words(PAGE_LABEL_RE.sub("", raw_text)) == words
 
 
 def _displayed(page: fitz.Page, row: dict[str, object]) -> fitz.Rect:

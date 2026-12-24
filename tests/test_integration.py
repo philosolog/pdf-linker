@@ -617,6 +617,8 @@ def test_outline_keeps_two_line_heading_of_same_size_as_header(tmp_path: Path):
         *[(500, text, [0]) for text in ("xiv", "XIV", "(iv)", "4.", "- 4 -", "[4]")],
         # A number right after the title may be the first citation, with its text on the next line.
         *[(140, text, [0, 1]) for text in ("[4]", "4.", "(iv)", "4")],
+        # Padding with spaces keeps the title and the number in one extracted line.
+        (132, " " * 12 + "4", [0]),
     ],
 )
 def test_outline_only_accepts_separate_page_labels_after_margin_header(
@@ -633,3 +635,17 @@ def test_outline_only_accepts_separate_page_labels_after_margin_header(
 
     entries, _ = extract_document_outline(input_pdf)
     assert [entry.toc_page_index for entry in entries] == pages
+
+
+def test_outline_skips_margin_header_with_separated_appendix_number(tmp_path: Path):
+    input_pdf = tmp_path / "appendix-number.pdf"
+    with fitz.open() as document:
+        for _ in range(3):
+            page = document.new_page()
+            page.insert_text((70, 40), "APPENDIX")
+            page.insert_text((200, 40), "IV")
+            _insert_lines(page, 100)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [(entry.title, entry.toc_page_index) for entry in entries] == [("APPENDIX IV", 0)]
