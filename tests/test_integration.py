@@ -613,7 +613,7 @@ def test_outline_keeps_two_line_heading_of_same_size_as_header(tmp_path: Path):
 @pytest.mark.parametrize(
     ("label", "pages"),
     [
-        *[(text, [0, 1]) for text in ("Civil", "Li", "4 Smith", "(see 4)")],
+        *[(text, [0, 1]) for text in ("Civil", "Li", "4 Smith", "(see 4)", "[4]", "[iv]")],
         *[(text, [0]) for text in ("xiv", "XIV", "(iv)", "4.", "- 4 -")],
     ],
 )

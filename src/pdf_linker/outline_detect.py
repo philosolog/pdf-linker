@@ -21,8 +21,9 @@ SPECIAL_HEADING_RE = re.compile(
 METHOD_HEADING_RE = re.compile(r"^Method \d+\.\s+\S", re.IGNORECASE)
 APPENDIX_TITLE_RE = re.compile(r"^Appendix [A-Z0-9]+[.:]\s+\S", re.IGNORECASE)
 AXIS_SCALE_RE = re.compile(r"^\d+\s*[x×]\s*\d+$", re.IGNORECASE)
+# Square brackets mark a citation such as "[4]", not a page number.
 PAGE_LABEL_RE = re.compile(
-    r"\s[\W_]*(?:\d+"
+    r"\s(?:[^\w\[]|_)*(?:\d+"
     r"|(?=[ivxlc])c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})"
     r"|(?=[IVXLC])C{0,3}(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))[\W_]*$"
 )
