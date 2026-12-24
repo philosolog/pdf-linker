@@ -132,10 +132,20 @@ def _normalized_title(title: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9]+", " ", title.lower()).split())
 
 
-def _heading_key(title: str, numbered: re.Match[str] | None) -> tuple[int, str]:
-    if numbered:
-        return _heading_level(numbered.group("numbering")), _normalized_title(numbered.group("title"))
-    return 1, _normalized_title(title)
+def _heading_words(text: str) -> str:
+    return " ".join(re.sub(r"[\W_]+", " ", text.casefold()).split())
+
+
+def _heading_key(title: str, raw_text: str) -> tuple[int, str]:
+    if numbered := NUMBERED_HEADING_RE.match(title):
+        return _heading_level(numbered.group("numbering")), _heading_words(numbered.group("title"))
+    # A merged title may include the first citation, so prefer a row that is a complete heading.
+    return 1, _heading_words(raw_text if SPECIAL_HEADING_RE.match(raw_text) else title)
+
+
+def _is_whole_row(key: tuple[int, str], raw_text: str) -> bool:
+    """Whether the row holds only the heading, optionally followed by a page number."""
+    return bool(re.fullmatch(rf"{re.escape(key[1])}(?: \d+)?", _heading_words(raw_text)))
 
 
 def _in_margin(page: fitz.Page, bbox: list[float]) -> bool:
@@ -236,15 +246,21 @@ def extract_document_outline(pdf_path: str | Path) -> tuple[list[TocEntry], list
                 if (heading := _detect_heading(rows, index, body_size))
             ]
             body_keys = {
-                _heading_key(title, numbered)
-                for _, (title, bbox, numbered, _) in headings
+                _heading_key(title, " ".join(str(row["text"]).split()))
+                for row, (title, bbox, _, _) in headings
                 if not _in_margin(page, bbox)
             }
             for row, (title, bbox, numbered, method) in headings:
                 raw_text = re.sub(r"\s+", " ", str(row["text"])).strip()
-                key = _heading_key(title, numbered)
+                key = _heading_key(title, raw_text)
                 # A running header repeats an earlier heading or one in the body of its page.
-                if not numbered and not method and key in seen_keys | body_keys and _in_margin(page, bbox):
+                if (
+                    not numbered
+                    and not method
+                    and key in seen_keys | body_keys
+                    and _is_whole_row(key, raw_text)
+                    and _in_margin(page, bbox)
+                ):
                     continue
                 seen_keys.add(key)
                 # Older TeX fonts encode an acute accent before its base letter.

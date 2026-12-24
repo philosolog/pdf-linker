@@ -300,3 +300,61 @@ def test_outline_margin_check_respects_heading_level(tmp_path: Path):
         (2, "2.1 References", 0),
         (1, "REFERENCES", 1),
     ]
+
+
+def test_outline_margin_check_uses_full_wrapped_numbered_title(tmp_path: Path):
+    input_pdf = tmp_path / "wrapped.pdf"
+    with fitz.open() as document:
+        page = document.new_page()
+        page.insert_text((70, 100), "1 Appendix A", fontsize=16)
+        page.insert_text((70, 124), "Experimental setup", fontsize=16)
+        page.insert_text((70, 300), "Made-up body text for this page. " * 2)
+        page = document.new_page()
+        page.insert_text((270, 40), "APPENDIX A", fontsize=8)
+        page.insert_text((70, 300), "Made-up body text for this page. " * 2)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [entry.title for entry in entries] == ["1 Appendix A Experimental setup", "APPENDIX A"]
+
+
+def test_outline_margin_check_keeps_different_non_ascii_titles(tmp_path: Path):
+    input_pdf = tmp_path / "non-ascii.pdf"
+    with fitz.open() as document:
+        for y, title in [(100, "Appendix A: \u0416"), (40, "Appendix A: \u042f"), (40, "Appendix A: \u042f")]:
+            page = document.new_page()
+            page.insert_htmlbox(fitz.Rect(70, y - 15, 500, y + 15), f"<b>{title}</b>")
+            page.insert_text((70, 300), "Made-up body text for this page. " * 2)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [entry.title for entry in entries] == ["Appendix A: \u0416", "Appendix A: \u042f"]
+
+
+def test_outline_margin_check_keeps_run_in_section_opener(tmp_path: Path):
+    input_pdf = tmp_path / "run-in-opener.pdf"
+    with fitz.open() as document:
+        for text in ("", "Smith, A made-up citation.", "3"):
+            page = document.new_page()
+            page.insert_text((70, 40), "References.", fontname="hebo")
+            page.insert_text((140, 40), text)
+            page.insert_text((70, 300), "Made-up body text for this page. " * 2)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [(entry.title, entry.toc_page_index) for entry in entries] == [("References", 0), ("References", 1)]
+
+
+def test_outline_margin_check_ignores_text_merged_into_heading(tmp_path: Path):
+    input_pdf = tmp_path / "merged-citation.pdf"
+    with fitz.open() as document:
+        page = document.new_page()
+        page.insert_text((270, 40), "REFERENCES", fontsize=8)
+        page.insert_text((70, 100), "References", fontsize=14)
+        page.insert_text((70, 122), "Smith, A made-up citation.", fontsize=14)
+        page.insert_text((70, 300), "Made-up body text for this page. " * 2)
+        document.save(input_pdf)
+
+    entries, destinations = extract_document_outline(input_pdf)
+    assert len(entries) == 1
+    assert destinations[0].destination_y > 60
