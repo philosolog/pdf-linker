@@ -194,3 +194,39 @@ def test_outline_includes_styled_methods_and_back_matter(tmp_path: Path):
         (1, "Appendix A. Error analysis"),
         (1, "REFERENCES"),
     ]
+
+
+def test_outline_skips_repeated_margin_headers(tmp_path: Path):
+    input_pdf = tmp_path / "running-headers.pdf"
+    with fitz.open() as document:
+        for number in range(1, 5):
+            page = document.new_page()
+            if number > 1:
+                page.insert_text((270, 40), "REFERENCES", fontsize=8)
+            page.insert_text((70, 100), f"Made-up citation text for page {number}. " * 2)
+            if number == 2:
+                page.insert_text((70, 300), "REFERENCES", fontsize=8)
+        document.save(input_pdf)
+
+    entries, destinations = extract_document_outline(input_pdf)
+    assert [(entry.title, entry.toc_page_index) for entry in entries] == [("REFERENCES", 1)]
+    assert destinations[0].destination_y > 200
+
+
+def test_outline_keeps_first_margin_heading_and_repeated_body_headings(tmp_path: Path):
+    input_pdf = tmp_path / "small-headings.pdf"
+    with fitz.open() as document:
+        for number in range(1, 4):
+            page = document.new_page()
+            page.insert_text((270, 40), "BIBLIOGRAPHY", fontsize=8)
+            page.insert_text((70, 100), f"Made-up body text for page {number}. " * 2)
+            page.insert_text((70, 300), "REFERENCES", fontsize=8)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [(entry.title, entry.toc_page_index) for entry in entries] == [
+        ("BIBLIOGRAPHY", 0),
+        ("REFERENCES", 0),
+        ("REFERENCES", 1),
+        ("REFERENCES", 2),
+    ]

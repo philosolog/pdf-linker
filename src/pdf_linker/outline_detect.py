@@ -132,6 +132,28 @@ def _normalized_title(title: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9]+", " ", title.lower()).split())
 
 
+def _heading_key(text: str) -> str:
+    numbered = NUMBERED_HEADING_RE.match(text)
+    return _normalized_title(numbered.group("title") if numbered else text)
+
+
+def _in_margin(page: fitz.Page, row: dict[str, object]) -> bool:
+    _, top, _, bottom = row["bbox"]
+    return bottom < page.rect.height * 0.08 or top > page.rect.height * 0.92
+
+
+def _repeats_heading(
+    page: fitz.Page, rows: list[dict[str, object]], row: dict[str, object], entries: list[TocEntry]
+) -> bool:
+    """Whether a margin row repeats an earlier bookmark or a heading in the body of its own page."""
+    if not _in_margin(page, row):
+        return False
+    key = _heading_key(str(row["text"]))
+    return any(_heading_key(entry.title) == key for entry in entries) or any(
+        _heading_key(str(other["text"])) == key for other in rows if not _in_margin(page, other)
+    )
+
+
 def _visual_document_title(document: fitz.Document) -> tuple[str, list[float]] | None:
     rows = _page_rows(document[0])
     eligible = [
@@ -200,6 +222,8 @@ def extract_document_outline(pdf_path: str | Path) -> tuple[list[TocEntry], list
                 if method:
                     title, bbox = prefix, list(row["bbox"])
                 elif special and raw_text.isupper():
+                    if _repeats_heading(page, rows, row, entries):
+                        continue
                     title, bbox = raw_text, list(row["bbox"])
                 elif (numbered or special) and float(row["size"]) >= body_size + 0.8:
                     title, bbox = _merge_wrapped_heading(rows, index)
