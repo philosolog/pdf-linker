@@ -649,3 +649,26 @@ def test_outline_skips_margin_header_with_separated_appendix_number(tmp_path: Pa
 
     entries, _ = extract_document_outline(input_pdf)
     assert [(entry.title, entry.toc_page_index) for entry in entries] == [("APPENDIX IV", 0)]
+
+
+@pytest.mark.parametrize("separate_words", [False, True])
+def test_outline_page_label_gap_must_be_next_to_the_number(tmp_path: Path, separate_words: bool):
+    input_pdf = tmp_path / "inner-gap.pdf"
+    with fitz.open() as document:
+        for number in range(2):
+            page = document.new_page()
+            if separate_words:
+                page.insert_text((70, 40), "Appendix A: Error", fontname="hebo")
+                page.insert_text((250, 40), "analysis", fontname="hebo")
+                end = 250 + fitz.get_text_length("analysis", "hebo", 11)
+            else:
+                title = "Appendix A: Error" + " " * 12 + "analysis"
+                page.insert_text((70, 40), title, fontname="hebo")
+                end = 70 + fitz.get_text_length(title, "hebo", 11)
+            if number:
+                page.insert_text((end + 3, 40), "[4]")
+            _insert_lines(page, 100)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [entry.toc_page_index for entry in entries] == [0, 1]

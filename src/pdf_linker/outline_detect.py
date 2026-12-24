@@ -21,8 +21,9 @@ SPECIAL_HEADING_RE = re.compile(
 METHOD_HEADING_RE = re.compile(r"^Method \d+\.\s+\S", re.IGNORECASE)
 APPENDIX_TITLE_RE = re.compile(r"^Appendix [A-Z0-9]+[.:]\s+\S", re.IGNORECASE)
 AXIS_SCALE_RE = re.compile(r"^\d+\s*[x×]\s*\d+$", re.IGNORECASE)
+# A tab marks a wide gap: a page number stands apart, while a citation number follows directly.
 PAGE_LABEL_RE = re.compile(
-    r"\s[\W_]*(?:\d+"
+    r"\t[\W_]*(?:\d+"
     r"|(?=[ivxlc])c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})"
     r"|(?=[IVXLC])C{0,3}(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))[\W_]*$"
 )
@@ -58,8 +59,7 @@ def _page_lines(page: fitz.Page) -> list[dict[str, object]]:
                     break
                 bold_prefix.append(span.get("text", ""))
             size = max(float(span.get("size", 0.0)) for span in spans)
-            # Padding with spaces also sets text apart; a space is about a quarter of the text size.
-            padding = re.findall(r"\s+", "".join(span.get("text", "") for span in line["spans"]).strip())
+            line_text = "".join(span.get("text", "") for span in line["spans"]).strip()
             first_font = spans[0]["font"]
             same_font = list(takewhile(lambda span: span["font"] == first_font, spans))
             fragments.append(
@@ -71,7 +71,8 @@ def _page_lines(page: fitz.Page) -> list[dict[str, object]]:
                     "text": " ".join(span.get("text", "").strip() for span in spans),
                     "bbox": [float(value) for value in line.get("bbox", spans[0].get("bbox"))],
                     "size": size,
-                    "widest_gap": max(map(len, padding), default=0) * size / 4,
+                    # A space is about a quarter of the text size, so nine or more make a wide gap.
+                    "spaced_text": re.sub(r"\s+", lambda run: "\t" if len(run[0]) > 8 else " ", line_text),
                     "bold_prefix": " ".join("".join(bold_prefix).split()),
                 }
             )
@@ -95,9 +96,9 @@ def _group_rows(lines: list[dict[str, object]]) -> list[dict[str, object]]:
                 row["single_font"] = False
             row["text"] = f"{row['text']} {fragment['text']}"
             old_bbox = row["bbox"]
-            row["widest_gap"] = max(
-                float(row["widest_gap"]), float(fragment["widest_gap"]), float(bbox[0]) - float(old_bbox[2])
-            )
+            gap = float(bbox[0]) - float(old_bbox[2])
+            separator = "\t" if gap > 2 * float(row["size"]) else " "
+            row["spaced_text"] = f"{row['spaced_text']}{separator}{fragment['spaced_text']}"
             row["bbox"] = [
                 min(float(old_bbox[0]), float(bbox[0])),
                 min(float(old_bbox[1]), float(bbox[1])),
@@ -167,14 +168,10 @@ def _heading_key(title: str) -> tuple[int, str]:
     return 1, _heading_words(title)
 
 
-def _is_alone(title: str, raw_text: str, row: dict[str, object]) -> bool:
+def _is_alone(title: str, row: dict[str, object]) -> bool:
     """Whether the row holds the whole heading and nothing else but an optional page number."""
-    words = _heading_words(title)
-    if _heading_words(raw_text) == words:
-        return True
-    # A page number stands apart from the title, while a citation number directly follows it.
-    set_apart = float(row["widest_gap"]) > 2 * float(row["size"])
-    return set_apart and _heading_words(PAGE_LABEL_RE.sub("", raw_text)) == words
+    text = str(row["spaced_text"])
+    return _heading_words(title) in (_heading_words(text), _heading_words(PAGE_LABEL_RE.sub("", text)))
 
 
 def _displayed(page: fitz.Page, row: dict[str, object]) -> fitz.Rect:
@@ -340,7 +337,7 @@ def extract_document_outline(pdf_path: str | Path) -> tuple[list[TocEntry], list
                 key, size = _heading_key(own_text), round(float(row["size"]), 1)
                 # A running header repeats a heading that is at least as large.
                 repeated = size <= seen_sizes.get(key, 0.0)
-                if outside and repeated and not numbered and not method and _is_alone(title, raw_text, row):
+                if outside and repeated and not numbered and not method and _is_alone(title, row):
                     continue
                 seen_sizes[key] = max(seen_sizes.get(key, 0.0), size)
                 numbering = numbered.group("numbering") if numbered else None
