@@ -38,7 +38,7 @@ def _body_font_size(document: fitz.Document) -> float:
     return counts.most_common(1)[0][0] if counts else 0.0
 
 
-def _page_rows(page: fitz.Page) -> list[dict[str, object]]:
+def _page_lines(page: fitz.Page) -> list[dict[str, object]]:
     fragments: list[dict[str, object]] = []
     for block in page.get_text("dict").get("blocks", []):
         if block.get("type") != 0:
@@ -66,7 +66,11 @@ def _page_rows(page: fitz.Page) -> list[dict[str, object]]:
                     "bold_prefix": " ".join("".join(bold_prefix).split()),
                 }
             )
+    return fragments
 
+
+def _group_rows(lines: list[dict[str, object]]) -> list[dict[str, object]]:
+    fragments = lines.copy()
     fragments.sort(key=lambda item: (round(float(item["baseline"]), 1), float(item["bbox"][0])))
     rows: list[dict[str, object]] = []
     for fragment in fragments:
@@ -91,6 +95,10 @@ def _page_rows(page: fitz.Page) -> list[dict[str, object]]:
         else:
             rows.append(fragment.copy())
     return rows
+
+
+def _page_rows(page: fitz.Page) -> list[dict[str, object]]:
+    return _group_rows(_page_lines(page))
 
 
 def _merge_wrapped_heading(rows: list[dict[str, object]], index: int) -> tuple[str, list[float]]:
@@ -132,32 +140,62 @@ def _normalized_title(title: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9]+", " ", title.lower()).split())
 
 
+def _compose_accents(text: str) -> str:
+    # Older TeX fonts encode an acute accent before its base letter.
+    return unicodedata.normalize("NFC", re.sub(r"´([A-Za-z])", r"\1" + "\u0301", text))
+
+
 def _heading_words(text: str) -> str:
-    return " ".join(re.sub(r"[\W_]+", " ", text.casefold()).split())
+    return " ".join(re.sub(r"[\W_]+", " ", _compose_accents(text).casefold()).split())
 
 
-def _heading_key(title: str, raw_text: str) -> tuple[int, str]:
+def _heading_key(title: str) -> tuple[int, str]:
     if numbered := NUMBERED_HEADING_RE.match(title):
         return _heading_level(numbered.group("numbering")), _heading_words(numbered.group("title"))
-    # A merged title may include the first citation, so prefer a row that is a complete heading.
-    return 1, _heading_words(raw_text if SPECIAL_HEADING_RE.match(raw_text) else title)
+    return 1, _heading_words(title)
 
 
-def _is_whole_row(key: tuple[int, str], raw_text: str) -> bool:
+def _is_alone(title: str, raw_text: str) -> bool:
     """Whether the row holds only the heading, optionally followed by a page number."""
-    return bool(re.fullmatch(rf"{re.escape(key[1])}(?: \d+)?", _heading_words(raw_text)))
+    words = re.escape(_heading_words(title))
+    return bool(re.fullmatch(rf"{words}(?: (?:\d+|[ivxlc]+))?", _heading_words(raw_text)))
 
 
-def _in_margin(page: fitz.Page, bbox: list[float]) -> bool:
+def _displayed(page: fitz.Page, row: dict[str, object]) -> fitz.Rect:
+    """Return the row box as fractions of the displayed page."""
     # Text boxes ignore page rotation, while page.rect includes it.
-    displayed = fitz.Rect(bbox) * page.rotation_matrix
-    return displayed.y1 < page.rect.height * 0.08 or displayed.y0 > page.rect.height * 0.92
+    box = fitz.Rect(row["bbox"]) * page.rotation_matrix
+    return box * fitz.Matrix(1 / page.rect.width, 1 / page.rect.height)
+
+
+def _text_area(document: fitz.Document, page_lines: list[list[dict[str, object]]]) -> tuple[float, float]:
+    """Return the outermost top and bottom of paragraphs, limited to the outer 8% of the page.
+
+    A paragraph is three or more wide, evenly spaced lines of one size. Without any, nothing
+    shows where the margins are, so the whole page counts as text.
+    """
+    top, bottom = 1.0, 0.0
+    for page, raw_lines in zip(document, page_lines, strict=True):
+        boxes = [(_displayed(page, line), float(line["size"])) for line in raw_lines]
+        # Sorting by left edge first keeps the columns of a page apart.
+        wide = sorted((round(box.x0, 2), box.y1, box.y0, size) for box, size in boxes if box.width >= 0.3)
+        lines = [(y1, y0, size) for _, y1, y0, size in wide]
+        for first, second, third in zip(lines, lines[1:], lines[2:]):
+            size = first[2] / page.rect.height
+            spacing = second[0] - first[0]
+            if (
+                max(abs(line[2] - first[2]) for line in (second, third)) <= 0.6
+                and 0.8 * size <= spacing <= 2.6 * size
+                and abs(third[0] - second[0] - spacing) <= 0.15 * size
+            ):
+                top, bottom = min(top, first[1]), max(bottom, third[0])
+    return (min(0.08, top), max(0.92, bottom)) if bottom else (0.0, 1.0)
 
 
 def _detect_heading(
     rows: list[dict[str, object]], index: int, body_size: float
-) -> tuple[str, list[float], re.Match[str] | None, bool] | None:
-    """Return the title, box, numbering match and method flag of a heading row."""
+) -> tuple[str, str, list[float], re.Match[str] | None, bool] | None:
+    """Return the title, its first-row text, box, numbering match and method flag of a heading row."""
     row = rows[index]
     raw_text = re.sub(r"\s+", " ", str(row["text"])).strip()
     numbered = NUMBERED_HEADING_RE.match(raw_text)
@@ -181,7 +219,10 @@ def _detect_heading(
         if not (numbered or SPECIAL_HEADING_RE.match(title) or APPENDIX_TITLE_RE.match(title)):
             return None
         bbox = list(row["bbox"])
-    return title, bbox, numbered, bool(method)
+    title = _compose_accents(title)
+    # A merged title may include the first citation, so also return the special heading alone.
+    own_text = raw_text if special and title.startswith(raw_text) else title
+    return title, own_text, bbox, numbered, bool(method)
 
 
 def _visual_document_title(document: fitz.Document) -> tuple[str, list[float]] | None:
@@ -235,39 +276,31 @@ def _remove_document_title(
 def extract_document_outline(pdf_path: str | Path) -> tuple[list[TocEntry], list[DestinationResult]]:
     entries: list[TocEntry] = []
     destinations: list[DestinationResult] = []
-    last_seen: dict[tuple[int, str], int] = {}
+    seen_sizes: dict[tuple[int, str], float] = {}
     with fitz.open(str(pdf_path)) as document:
         body_size = _body_font_size(document)
-        for page_index, page in enumerate(document):
-            rows = _page_rows(page)
-            headings = [
-                (row, heading)
-                for index, row in enumerate(rows)
-                if (heading := _detect_heading(rows, index, body_size))
-            ]
-            body_keys = {
-                _heading_key(title, " ".join(str(row["text"]).split()))
-                for row, (title, bbox, _, _) in headings
-                if not _in_margin(page, bbox)
-            }
-            for row, (title, bbox, numbered, method) in headings:
+        page_lines = [_page_lines(page) for page in document]
+        text_top, text_bottom = _text_area(document, page_lines)
+        for page_index, (page, lines) in enumerate(zip(document, page_lines, strict=True)):
+            rows = _group_rows(lines)
+            headings = []
+            for index, row in enumerate(rows):
+                if heading := _detect_heading(rows, index, body_size):
+                    box = _displayed(page, row)
+                    middle = (box.y0 + box.y1) / 2
+                    headings.append((row, not text_top <= middle <= text_bottom, heading))
+            for row, outside, (_, own_text, _, _, _) in headings:
+                if not outside:
+                    key = _heading_key(own_text)
+                    seen_sizes[key] = max(seen_sizes.get(key, 0.0), float(row["size"]))
+            for row, outside, (title, own_text, bbox, numbered, method) in headings:
                 raw_text = re.sub(r"\s+", " ", str(row["text"])).strip()
-                key = _heading_key(title, raw_text)
-                # Skip only clear running headers: small margin rows that repeat a heading on this
-                # page or the last two (headers may alternate). When unsure, keep the bookmark.
-                repeated = key in body_keys or page_index - last_seen.get(key, page_index - 3) <= 2
-                last_seen[key] = page_index
-                if (
-                    repeated
-                    and not numbered
-                    and not method
-                    and float(row["size"]) <= body_size - 0.5
-                    and _is_whole_row(key, raw_text)
-                    and _in_margin(page, bbox)
-                ):
-                    continue
-                # Older TeX fonts encode an acute accent before its base letter.
-                title = unicodedata.normalize("NFC", re.sub(r"´([A-Za-z])", r"\1" + "\u0301", title))
+                if outside and not numbered and not method and _is_alone(own_text, raw_text):
+                    # A running header repeats a heading that is at least as large.
+                    key = _heading_key(own_text)
+                    if float(row["size"]) <= seen_sizes.get(key, 0.0) + 0.5:
+                        continue
+                    seen_sizes[key] = float(row["size"])
                 numbering = numbered.group("numbering") if numbered else None
                 entry_id = f"outline-{len(entries) + 1:04d}"
                 entries.append(
