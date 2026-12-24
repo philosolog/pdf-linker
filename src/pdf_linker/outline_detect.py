@@ -132,26 +132,46 @@ def _normalized_title(title: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9]+", " ", title.lower()).split())
 
 
-def _heading_key(text: str) -> str:
-    numbered = NUMBERED_HEADING_RE.match(text)
-    return _normalized_title(numbered.group("title") if numbered else text)
+def _heading_key(title: str, numbered: re.Match[str] | None) -> tuple[int, str]:
+    if numbered:
+        return _heading_level(numbered.group("numbering")), _normalized_title(numbered.group("title"))
+    return 1, _normalized_title(title)
 
 
-def _in_margin(page: fitz.Page, row: dict[str, object]) -> bool:
-    _, top, _, bottom = row["bbox"]
-    return bottom < page.rect.height * 0.08 or top > page.rect.height * 0.92
+def _in_margin(page: fitz.Page, bbox: list[float]) -> bool:
+    # Text boxes ignore page rotation, while page.rect includes it.
+    displayed = fitz.Rect(bbox) * page.rotation_matrix
+    return displayed.y1 < page.rect.height * 0.08 or displayed.y0 > page.rect.height * 0.92
 
 
-def _repeats_heading(
-    page: fitz.Page, rows: list[dict[str, object]], row: dict[str, object], entries: list[TocEntry]
-) -> bool:
-    """Whether a margin row repeats an earlier bookmark or a heading in the body of its own page."""
-    if not _in_margin(page, row):
-        return False
-    key = _heading_key(str(row["text"]))
-    return any(_heading_key(entry.title) == key for entry in entries) or any(
-        _heading_key(str(other["text"])) == key for other in rows if not _in_margin(page, other)
+def _detect_heading(
+    rows: list[dict[str, object]], index: int, body_size: float
+) -> tuple[str, list[float], re.Match[str] | None, bool] | None:
+    """Return the title, box, numbering match and method flag of a heading row."""
+    row = rows[index]
+    raw_text = re.sub(r"\s+", " ", str(row["text"])).strip()
+    numbered = NUMBERED_HEADING_RE.match(raw_text)
+    special = SPECIAL_HEADING_RE.match(raw_text)
+    prefix = str(row["font_prefix"]).rstrip(".")
+    method = METHOD_HEADING_RE.match(prefix) and (
+        bool(row["bold_prefix"]) or re.search(r"cmcsc|smallcaps?", str(row["font"]), re.I)
     )
+    if AXIS_SCALE_RE.fullmatch(raw_text):
+        return None
+    if method:
+        title, bbox = prefix, list(row["bbox"])
+    elif special and raw_text.isupper():
+        title, bbox = raw_text, list(row["bbox"])
+    elif (numbered or special) and float(row["size"]) >= body_size + 0.8:
+        title, bbox = _merge_wrapped_heading(rows, index)
+    else:
+        # Run-in heading at body size, e.g. bold "2.1. Rank-One Tensors." followed by body text.
+        title = str(row["bold_prefix"]).rstrip(".").strip()
+        numbered = NUMBERED_HEADING_RE.match(title)
+        if not (numbered or SPECIAL_HEADING_RE.match(title) or APPENDIX_TITLE_RE.match(title)):
+            return None
+        bbox = list(row["bbox"])
+    return title, bbox, numbered, bool(method)
 
 
 def _visual_document_title(document: fitz.Document) -> tuple[str, list[float]] | None:
@@ -205,35 +225,28 @@ def _remove_document_title(
 def extract_document_outline(pdf_path: str | Path) -> tuple[list[TocEntry], list[DestinationResult]]:
     entries: list[TocEntry] = []
     destinations: list[DestinationResult] = []
+    seen_keys: set[tuple[int, str]] = set()
     with fitz.open(str(pdf_path)) as document:
         body_size = _body_font_size(document)
         for page_index, page in enumerate(document):
             rows = _page_rows(page)
-            for index, row in enumerate(rows):
+            headings = [
+                (row, heading)
+                for index, row in enumerate(rows)
+                if (heading := _detect_heading(rows, index, body_size))
+            ]
+            body_keys = {
+                _heading_key(title, numbered)
+                for _, (title, bbox, numbered, _) in headings
+                if not _in_margin(page, bbox)
+            }
+            for row, (title, bbox, numbered, method) in headings:
                 raw_text = re.sub(r"\s+", " ", str(row["text"])).strip()
-                numbered = NUMBERED_HEADING_RE.match(raw_text)
-                special = SPECIAL_HEADING_RE.match(raw_text)
-                prefix = str(row["font_prefix"]).rstrip(".")
-                method = METHOD_HEADING_RE.match(prefix) and (
-                    bool(row["bold_prefix"]) or re.search(r"cmcsc|smallcaps?", str(row["font"]), re.I)
-                )
-                if AXIS_SCALE_RE.fullmatch(raw_text):
+                key = _heading_key(title, numbered)
+                # A running header repeats an earlier heading or one in the body of its page.
+                if not numbered and not method and key in seen_keys | body_keys and _in_margin(page, bbox):
                     continue
-                if method:
-                    title, bbox = prefix, list(row["bbox"])
-                elif special and raw_text.isupper():
-                    if _repeats_heading(page, rows, row, entries):
-                        continue
-                    title, bbox = raw_text, list(row["bbox"])
-                elif (numbered or special) and float(row["size"]) >= body_size + 0.8:
-                    title, bbox = _merge_wrapped_heading(rows, index)
-                else:
-                    # Run-in heading at body size, e.g. bold "2.1. Rank-One Tensors." followed by body text.
-                    title = str(row["bold_prefix"]).rstrip(".").strip()
-                    numbered = NUMBERED_HEADING_RE.match(title)
-                    if not (numbered or SPECIAL_HEADING_RE.match(title) or APPENDIX_TITLE_RE.match(title)):
-                        continue
-                    bbox = list(row["bbox"])
+                seen_keys.add(key)
                 # Older TeX fonts encode an acute accent before its base letter.
                 title = unicodedata.normalize("NFC", re.sub(r"´([A-Za-z])", r"\1" + "\u0301", title))
                 numbering = numbered.group("numbering") if numbered else None

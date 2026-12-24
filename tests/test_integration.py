@@ -230,3 +230,73 @@ def test_outline_keeps_first_margin_heading_and_repeated_body_headings(tmp_path:
         ("REFERENCES", 1),
         ("REFERENCES", 2),
     ]
+
+
+def test_outline_margin_check_uses_displayed_page_rotation(tmp_path: Path):
+    input_pdf = tmp_path / "rotated.pdf"
+    with fitz.open() as document:
+        for _ in range(3):
+            page = document.new_page(width=612, height=792)
+            page.set_rotation(90)
+            # Positions are as displayed on the 792 x 612 landscape page.
+            for point, text, size in [
+                ((350, 30), "REFERENCES", 8),
+                ((70, 300), "BIBLIOGRAPHY", 8),
+                ((70, 200), "Made-up body text for a rotated page. " * 2, 11),
+            ]:
+                page.insert_text(fitz.Point(point) * page.derotation_matrix, text, fontsize=size, rotate=90)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    titles = [entry.title for entry in entries]
+    assert titles.count("REFERENCES") == 1
+    assert titles.count("BIBLIOGRAPHY") == 3
+
+
+def test_outline_margin_check_compares_detected_headings(tmp_path: Path):
+    input_pdf = tmp_path / "same-page.pdf"
+    with fitz.open() as document:
+        page = document.new_page()
+        page.insert_text((270, 40), "REFERENCES", fontsize=8)
+        page.insert_text((70, 100), "Made-up body text on the first page. " * 2)
+        page.insert_text((70, 300), "References")
+        page = document.new_page()
+        page.insert_text((270, 40), "ACKNOWLEDGMENTS", fontsize=8)
+        page.insert_text((70, 100), "Acknowledgments.", fontname="hebo")
+        page.insert_text((175, 100), "We thank the made-up reviewers.")
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [entry.title for entry in entries] == ["REFERENCES", "Acknowledgments"]
+
+
+def test_outline_skips_repeated_bold_margin_headers_with_period(tmp_path: Path):
+    input_pdf = tmp_path / "bold-headers.pdf"
+    with fitz.open() as document:
+        for _ in range(3):
+            page = document.new_page()
+            page.insert_text((270, 40), "REFERENCES.", fontname="hebo", fontsize=8)
+            page.insert_text((70, 100), "Made-up citation text for this page. " * 2)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [(entry.title, entry.toc_page_index) for entry in entries] == [("REFERENCES", 0)]
+
+
+def test_outline_margin_check_respects_heading_level(tmp_path: Path):
+    input_pdf = tmp_path / "levels.pdf"
+    with fitz.open() as document:
+        for number in range(1, 5):
+            page = document.new_page()
+            page.insert_text((70, 100), "Made-up body text for this page. " * 2)
+            if number == 1:
+                page.insert_text((70, 300), "2.1 References", fontsize=14)
+            else:
+                page.insert_text((270, 40), "REFERENCES", fontsize=8)
+        document.save(input_pdf)
+
+    entries, _ = extract_document_outline(input_pdf)
+    assert [(entry.level, entry.title, entry.toc_page_index) for entry in entries] == [
+        (2, "2.1 References", 0),
+        (1, "REFERENCES", 1),
+    ]
